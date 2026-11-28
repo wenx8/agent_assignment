@@ -1,3 +1,4 @@
+import { FormattedReply } from "./FormattedReply.tsx";
 import { useEffect, useRef } from "react";
 import type { ChatMessage } from "../shared/chat.ts";
 
@@ -36,7 +37,13 @@ export function ChatHistory({ messages, pending, onSelectPrompt }: ChatHistoryPr
           {messages.map((message, index) => (
             <div key={index} className={`message ${message.role}`}>
               <small>{message.role === "user" ? "你" : "小明智能体"}</small>
-              <div>{message.content}</div>
+              <div>
+                {message.role === "assistant" ? (
+                  <FormattedReply content={message.content} />
+                ) : (
+                  message.content
+                )}
+              </div>
             </div>
           ))}
           {pending && <p role="status">正在回复…</p>}

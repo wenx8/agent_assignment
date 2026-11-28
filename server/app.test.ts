@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import type { ChatMessage } from "../shared/chat.ts";
 import { createApp } from "./app.ts";
 import { createJsonTaskStore } from "./task-store.ts";
+import { createToolState, executeTool } from "./tools.ts";
 
 async function startTestApp(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
@@ -39,7 +40,7 @@ async function startTestApp(t: TestContext) {
     };
   }
 
-  return { request, conversations, filename };
+  return { request, conversations, filename, baseURL: `http://127.0.0.1:${port}/api/tasks` };
 }
 
 test("任务 API 可以创建、列出、修改和删除任务", async (t) => {
@@ -95,4 +96,52 @@ test("聊天 API 只将有效的完整对话传给智能体，并返回其回复
   const invalid = await request("POST", "/api/chat", { messages: messages.slice(0, 2) });
   assert.equal(invalid.status, 400);
   assert.deepEqual(conversations, [messages]);
+});
+
+test("扩展属性可以创建、修改、清除并持久化", async (t) => {
+  const { request, filename } = await startTestApp(t);
+  const created = await request("POST", "/api/tasks", {
+    title: "交作业", dueDate: "2026-11-28", priority: 1, effort: "large",
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  assert.equal(created.body.dueDate, "2026-11-28");
+  assert.equal(created.body.priority, 1);
+  assert.equal(created.body.effort, "large");
+  assert.equal((await request("PATCH", `/api/tasks/${id}`, { dueDate: null, effort: "small" })).status, 200);
+  const persisted = createJsonTaskStore(filename).list()[0];
+  assert.equal(persisted?.dueDate, null);
+  assert.equal(persisted?.priority, 1);
+  assert.equal(persisted?.effort, "small");
+});
+
+test("无效日期、优先级、工作量不会写入存储", async (t) => {
+  const { request } = await startTestApp(t);
+  for (const attributes of [{ dueDate: "2026-02-30" }, { priority: 4 }, { effort: "huge" }]) {
+    assert.equal((await request("POST", "/api/tasks", { title: "任务", ...attributes })).status, 400);
+  }
+  assert.deepEqual((await request("GET", "/api/tasks")).body, []);
+});
+
+test("工具执行真实 API，今日到期过滤正确，并拒绝未经查询的 ID", async (t) => {
+  const { baseURL } = await startTestApp(t);
+  const state = createToolState("2026-11-28");
+  async function call(name: string, args: object = {}) {
+    return JSON.parse(await executeTool(name, JSON.stringify(args), state, baseURL));
+  }
+  const first = await call("create_task", { title: "交作业", dueDate: "2026-11-28", priority: 1 });
+  assert.equal(first.success, true);
+  assert.equal((await call("create_task", { title: "取快递", dueDate: "2026-11-29" })).success, true);
+  assert.equal((await call("create_task", { title: "洗衣服" })).success, true);
+  const id = first.data.id;
+  assert.equal((await call("update_task", { id, done: true })).success, false);
+  const due = await call("list_due_today");
+  assert.equal(due.success, true);
+  assert.deepEqual(due.data.tasks.map((task: { title: string }) => task.title), ["交作业"]);
+  assert.equal((await call("list_tasks")).data.length, 3);
+  assert.equal((await call("update_task", { id, done: true })).data.done, true);
+  assert.equal((await call("update_task", { id: "missing", done: true })).success, false);
+  assert.equal((await call("delete_task", { id })).success, true);
+  assert.equal((await call("delete_task", { id })).success, false);
+  assert.equal((await call("list_due_today")).data.tasks.length, 0);
 });

@@ -3,14 +3,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { z } from "zod";
 
-const storedTask = z.looseObject({ id: z.string(), title: z.string(), done: z.boolean() });
-const taskList = z.array(storedTask);
-type Task = z.infer<typeof storedTask>;
-type TaskChanges = Partial<Pick<Task, "title" | "done">>;
+import { storedTaskSchema, type Task, type TaskChanges, type TaskDetails } from "./task-schema.ts";
+
+const taskList = z.array(storedTaskSchema);
 
 export interface TaskStore {
   list(): Task[];
-  create(title: string): Task;
+  create(title: string, details?: TaskDetails): Task;
   update(id: string, changes: TaskChanges): Task | undefined;
   remove(id: string): boolean;
 }
@@ -32,8 +31,8 @@ export function createJsonTaskStore(filename: string): TaskStore {
   return {
     list,
 
-    create(title) {
-      const task = { id: randomUUID(), title, done: false };
+    create(title, details = {}) {
+      const task: Task = { ...details, id: randomUUID(), title, done: false };
       save([...list(), task]);
       return task;
     },
